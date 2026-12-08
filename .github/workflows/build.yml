@@ -1,0 +1,70 @@
+name: Compilar ImeiOCR (Windows)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Instalar Tesseract (para incluirlo en el zip y probar el OCR)
+        continue-on-error: true
+        run: choco install tesseract -y --no-progress
+
+      - name: Prueba rápida del OCR con los captchas de ejemplo
+        continue-on-error: true
+        run: python tools/evaluar.py samples
+
+      - name: Compilar con PyInstaller
+        run: >
+          pyinstaller --noconfirm --clean --windowed --onedir
+          --name ImeiOCR
+          --icon app/icon.ico
+          --add-data "app/icon.ico;."
+          --add-data "samples;samples"
+          --paths app
+          --exclude-module tkinter
+          app/main.py
+
+      - name: Incluir Tesseract portable junto al .exe
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $src = "C:\Program Files\Tesseract-OCR"
+          if (Test-Path $src) {
+            New-Item -ItemType Directory -Force dist\ImeiOCR\tesseract | Out-Null
+            Copy-Item "$src\*" dist\ImeiOCR\tesseract -Recurse -Force
+            # solo hacen falta los idiomas eng y osd
+            Get-ChildItem dist\ImeiOCR\tesseract\tessdata\*.traineddata |
+              Where-Object { $_.Name -notin @('eng.traineddata','osd.traineddata') } |
+              Remove-Item -Force
+          }
+
+      - name: Empaquetar zip
+        shell: pwsh
+        run: Compress-Archive -Path dist\ImeiOCR -DestinationPath ImeiOCR-windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ImeiOCR-windows
+          path: ImeiOCR-windows.zip
+
+      - name: Publicar release (solo en tags v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ImeiOCR-windows.zip
